@@ -1485,6 +1485,9 @@ let stakesSession = null;
 let stakesCurrent = null;
 let stakesWorldIdx = 0;
 
+let casesCohortConfig = null;
+let casesCohortLoaded = false;
+
 let onboardingOpen = false;
 let onboardingIdx = 0;
 let onboardingState = {};
@@ -1498,8 +1501,9 @@ const pendingSyncSessions = new Map();
 let adminOpen = false;
 let adminTab = 'sessions';
 let adminReviewFormat = 'all';
-let adminData = { users: [], sessions: [], stakesSessions: [], stakesConfig: null };
+let adminData = { users: [], sessions: [], stakesSessions: [], stakesConfig: null, casesConfig: null };
 let stakesDraft = null;
+let casesDraft = null;
 let stakesCmpFilter = 'cohort';
 let inspecting = null;
 
@@ -1712,6 +1716,9 @@ function signOut(errorMsg = '') {
   stakesSession = null;
   stakesCurrent = null;
   stakesWorldIdx = 0;
+  casesCohortConfig = null;
+  casesCohortLoaded = false;
+  casesDraft = null;
   onboardingOpen = false;
   onboardingIdx = 0;
   onboardingState = {};
@@ -1999,10 +2006,11 @@ function reviewFor(f, ep) {
 
 function syncModeUi() {
   const isStakes = activeMode === 'stakes';
+  const hideSessionPicker = isStakes || Boolean(supaConfig);
   if ($('mode-cases')) $('mode-cases').setAttribute('aria-pressed', String(!isStakes && !adminOpen && !onboardingOpen));
   if ($('mode-stakes')) $('mode-stakes').setAttribute('aria-pressed', String(isStakes && !adminOpen && !onboardingOpen));
-  if ($('sessions')) $('sessions').hidden = isStakes;
-  if ($('open-setup')) $('open-setup').hidden = isStakes;
+  if ($('sessions')) $('sessions').hidden = hideSessionPicker;
+  if ($('open-setup')) $('open-setup').hidden = hideSessionPicker;
   if ($('open-onboarding')) $('open-onboarding').hidden = isStakes;
   if ($('open-examples')) $('open-examples').hidden = isStakes;
   if ($('open-stakes-rubric')) $('open-stakes-rubric').hidden = !isStakes;
@@ -2091,6 +2099,36 @@ function intro() {
   syncModeUi();
   const done = onboardingDoneCount();
   const total = ONBOARDING_TASKS.length;
+  const cohortCount = casesCohortConfig?.selected?.filter(id => familyById.has(id)).length || 0;
+  const caseCardHtml = supaConfig
+    ? (cohortCount
+      ? `<div class="intro-action-card ${done === total ? 'featured' : ''}">
+          <div>
+            <h3>2. Case Review <span class="tag">${cohortCount} cases</span></h3>
+            <p>Review your assigned shared set of ${cohortCount} cases (same cases across reviewers for overlap).</p>
+          </div>
+          <button type="button" id="intro-open-cohort" class="${done === total ? 'primary' : ''}">Open Assigned Cases →</button>
+        </div>`
+      : `<div class="intro-action-card">
+          <div>
+            <h3>2. Case Review</h3>
+            <p>Waiting for the organizer to publish the shared case review cohort.</p>
+          </div>
+          ${profile?.role === 'admin'
+            ? `<button type="button" id="intro-admin-cases" class="primary">Configure Cohort in Admin →</button>`
+            : `<button type="button" disabled>Not Published Yet</button>`}
+        </div>`)
+    : `<div class="intro-action-card ${done === total ? 'featured' : ''}">
+        <div>
+          <h3>2. Case Review</h3>
+          <p>Draw a reproducible case review session across settings, or import a saved JSON backup.</p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" id="intro-start" class="${done === total ? 'primary' : ''}">+ New Session</button>
+          <button type="button" id="intro-import" class="sm">Import JSON</button>
+        </div>
+      </div>`;
+
   $('main').innerHTML = `<section class="intro-wrap">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px">
       <h1 style="margin:0">MMACI Review</h1>
@@ -2106,16 +2144,7 @@ function intro() {
         </div>
         <button type="button" id="intro-onboarding" class="${done < total ? 'primary' : ''}">${done === total ? 'Review Onboarding' : 'Start 3 Practice Cases →'}</button>
       </div>
-      <div class="intro-action-card ${done === total ? 'featured' : ''}">
-        <div>
-          <h3>2. Case Review</h3>
-          <p>Draw a reproducible case review session across settings, or import a saved JSON backup.</p>
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button type="button" id="intro-start" class="${done === total ? 'primary' : ''}">+ New Session</button>
-          <button type="button" id="intro-import" class="sm">Import JSON</button>
-        </div>
-      </div>
+      ${caseCardHtml}
       <div class="intro-action-card">
         <div>
           <h3>3. Stakes Review</h3>
@@ -2127,9 +2156,11 @@ function intro() {
   </section>`;
   $('intro-rubric').onclick = () => openRubricDialog('criteria');
   $('intro-onboarding').onclick = () => openOnboarding(0);
-  $('intro-start').onclick = () => $('setup-dialog').showModal();
+  if ($('intro-open-cohort')) $('intro-open-cohort').onclick = () => enterCasesMode();
+  if ($('intro-admin-cases')) $('intro-admin-cases').onclick = () => { adminTab = 'sessions'; openAdminPanel(); };
+  if ($('intro-start')) $('intro-start').onclick = () => $('setup-dialog').showModal();
+  if ($('intro-import')) $('intro-import').onclick = () => $('import-file').click();
   $('intro-stakes').onclick = () => enterStakesMode();
-  $('intro-import').onclick = () => $('import-file').click();
 }
 
 function onboardingEntry(taskId) {
@@ -2337,7 +2368,7 @@ function renderOnboarding() {
     $('onb-start-review').onclick = () => {
       onboardingOpen = false;
       enterCasesMode();
-      if (!sessions.length) $('setup-dialog').showModal();
+      if (!supaConfig && !sessions.length) $('setup-dialog').showModal();
     };
   }
 }
@@ -3584,17 +3615,119 @@ async function enterStakesMode({ reloadCohort = false } = {}) {
   else renderWaitingForStakesCohort();
 }
 
-function enterCasesMode() {
+function renderWaitingForCaseCohort() {
+  $('main').innerHTML = `<section class="intro-wrap">
+    <h1>Case Review Cohort Not Published Yet</h1>
+    <p>The organizer has not saved the shared case review cohort for this benchmark dataset yet. Once configured in the Admin Panel, refresh this page to begin reviewing.</p>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:16px">
+      ${profile?.role === 'admin' ? `<button type="button" id="wait-open-admin-cases" class="primary">Configure 40 Cases in Admin Panel →</button>` : ''}
+      <button type="button" id="wait-open-onboarding">Practice Onboarding (3 Cases)</button>
+      <button type="button" id="wait-open-stakes">Open Stakes Review</button>
+    </div>
+  </section>`;
+  if ($('wait-open-admin-cases')) {
+    $('wait-open-admin-cases').onclick = () => { adminTab = 'sessions'; openAdminPanel(); };
+  }
+  if ($('wait-open-onboarding')) $('wait-open-onboarding').onclick = () => openOnboarding(0);
+  if ($('wait-open-stakes')) $('wait-open-stakes').onclick = () => enterStakesMode();
+}
+
+async function loadOrCreateCaseCohortSession(cohort) {
+  const validSelected = [...new Set(cohort.selected || [])].filter(id => familyById.has(id));
+  const selectedEpisodes = normalizeCaseEpisodes(validSelected, cohort.selected_episodes || {}, cohort.seed || '');
+  const cohortId = cohort.cohort_id || computeCaseCohortId(validSelected, selectedEpisodes);
+  const existing = sessions.find(s => (s.cohort_id || s.sampling?.cohort_id) === cohortId);
+  if (existing) return existing;
+
+  const reviewerKey = profile?.username || 'local-reviewer';
+  const ordered = cohort.shuffle_per_reviewer
+    ? shuffle(validSelected, seededRandom(`${cohortId}:${reviewerKey}`))
+    : [...validSelected];
+
+  const created = {
+    schema_version: SCHEMA_VERSION,
+    id: uid(),
+    cohort_id: cohortId,
+    benchmark_version: data.benchmark_version,
+    dataset_sha256: data.dataset_sha256,
+    questions: V3_QUESTIONS.map(q => ({ id: q.id, text: q.text, help: q.help })),
+    created_at: new Date().toISOString(),
+    reviewer: reviewerKey,
+    sampling: {
+      cohort_id: cohortId,
+      seed: cohort.seed || '',
+      setting: 'all',
+      mode: cohort.mode || 'balanced',
+      shuffle_per_reviewer: Boolean(cohort.shuffle_per_reviewer),
+      algorithm: 'shared-cohort-single-episode-v3',
+      selected_family_sha256: Object.fromEntries(ordered.map(id => [id, familyById.get(id).sha256]))
+    },
+    selected: ordered,
+    selected_episodes: selectedEpisodes,
+    reviews: {}
+  };
+  sessions.unshift(created);
+  session = created;
+  save(true);
+  return created;
+}
+
+async function enterCasesMode({ reloadCohort = false } = {}) {
   if (!data) return;
   if (supaConfig && pendingSyncSessions.size) flushCloudSync(false);
   activeMode = 'cases';
   adminOpen = false;
   onboardingOpen = false;
+  inspecting = null;
   $('layout')?.classList.remove('admin-active');
   syncModeUi();
   if (['#stakes', '#admin', '#admin-stakes', '#onboarding'].includes(location.hash)) {
     try { history.replaceState(null, '', location.pathname + location.search); } catch {}
   }
+
+  if (supaConfig) {
+    if (!casesCohortLoaded || reloadCohort) {
+      $('main').innerHTML = `<div class="intro-wrap"><p style="margin:0;color:var(--muted)">Loading assigned cases…</p></div>`;
+      try {
+        const cfgRows = await supaJson(
+          `/rest/v1/review_configs?key=eq.${encodeURIComponent(casesConfigKey())}&select=payload`
+        );
+        casesCohortConfig = cfgRows?.[0]?.payload || null;
+        casesCohortLoaded = true;
+      } catch (err) {
+        message(`Could not load case cohort: ${err.message}`, true);
+        $('main').innerHTML = `<section class="intro-wrap">
+          <h1>Could Not Load Case Cohort</h1>
+          <p style="color:var(--red)">${escape(err.message)}</p>
+          <div style="margin-top:16px"><button type="button" id="cases-retry-load" class="primary">Retry</button></div>
+        </section>`;
+        if ($('cases-retry-load')) $('cases-retry-load').onclick = () => enterCasesMode({ reloadCohort: true });
+        return;
+      }
+    }
+    const validSelected = (casesCohortConfig?.selected || []).filter(id => familyById.has(id));
+    if (!casesCohortConfig || !validSelected.length) {
+      session = null;
+      current = null;
+      episode = null;
+      queue();
+      renderWaitingForCaseCohort();
+      return;
+    }
+    const selectedEpisodes = normalizeCaseEpisodes(validSelected, casesCohortConfig.selected_episodes || {}, casesCohortConfig.seed || '');
+    const cohortId = casesCohortConfig.cohort_id || computeCaseCohortId(validSelected, selectedEpisodes);
+    if (!session || (session.cohort_id || session.sampling?.cohort_id) !== cohortId) {
+      session = await loadOrCreateCaseCohortSession(casesCohortConfig);
+    }
+    sessionOptions();
+    const targetId = (current && session.selected.includes(current.id))
+      ? current.id
+      : (session.selected.find(id => !session.reviews[id]?.completed) || session.selected[0]);
+    if (targetId) await openCase(targetId, activeStep || 1);
+    else renderWaitingForCaseCohort();
+    return;
+  }
+
   sessionOptions();
   queue();
   if (session) openSession(session, { readonly: Boolean(inspecting) });
@@ -3904,8 +4037,51 @@ function stakesConfigKey() {
   return `stakes:${data.dataset_sha256}`;
 }
 
+function casesConfigKey() {
+  return `cases:${data.dataset_sha256}`;
+}
+
 function computeCohortId(selected) {
   const canonical = [...new Set(selected || [])].sort().join('\n');
+  let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
+  for (let i = 0; i < canonical.length; i++) {
+    const c = canonical.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 16777619);
+    h2 = Math.imul(h2 ^ (c + i), 2246822519);
+  }
+  return ((h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0'));
+}
+
+function defaultEpisodeIdForFamily(fid, seed = '') {
+  const f = familyById.get(fid);
+  if (!f || !f.episodes?.length) return '';
+  const candidates = f.episodes.filter(e => e.condition !== 'control');
+  const list = candidates.length ? candidates : f.episodes;
+  if (!seed) return list[0].id;
+  const rng = seededRandom(`${seed}:${fid}`);
+  return list[Math.floor(rng() * list.length)].id;
+}
+
+function normalizeCaseEpisodes(selected, existingEpisodes = {}, seed = '') {
+  const out = {};
+  for (const fid of selected) {
+    const f = familyById.get(fid);
+    if (!f) continue;
+    const prev = existingEpisodes?.[fid];
+    if (prev && f.episodes.some(e => e.id === prev)) {
+      out[fid] = prev;
+    } else {
+      out[fid] = defaultEpisodeIdForFamily(fid, seed);
+    }
+  }
+  return out;
+}
+
+function computeCaseCohortId(selected, selectedEpisodes) {
+  const canonical = [...new Set(selected || [])]
+    .sort()
+    .map(fid => `${fid}=${selectedEpisodes?.[fid] || ''}`)
+    .join('\n');
   let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
   for (let i = 0; i < canonical.length; i++) {
     const c = canonical.charCodeAt(i);
@@ -3926,12 +4102,24 @@ async function loadAdminStakesConfig() {
   }
 }
 
+async function loadAdminCasesConfig() {
+  try {
+    const rows = await supaJson(
+      `/rest/v1/review_configs?key=eq.${encodeURIComponent(casesConfigKey())}&select=key,dataset_sha256,payload,updated_at`
+    );
+    return rows?.[0] || null;
+  } catch {
+    return null;
+  }
+}
+
 async function loadAdminData() {
-  const [users, allSessions, modelReviews, stakesConfigRow] = await Promise.all([
+  const [users, allSessions, modelReviews, stakesConfigRow, casesConfigRow] = await Promise.all([
     supaJson('/rest/v1/rpc/admin_list_users', { method: 'POST', body: '{}' }),
     supaJson(`/rest/v1/review_sessions?dataset_sha256=eq.${encodeURIComponent(data.dataset_sha256)}&select=id,user_id,dataset_sha256,reviewer,payload,created_at,updated_at&order=updated_at.desc`),
     loadAdminModelReviews(),
-    loadAdminStakesConfig()
+    loadAdminStakesConfig(),
+    loadAdminCasesConfig()
   ]);
   const sessions = (allSessions || []).filter(r => [2, 3, SCHEMA_VERSION].includes(r.payload?.schema_version));
   const stakesSessions = (allSessions || []).filter(
@@ -3943,7 +4131,9 @@ async function loadAdminData() {
     stakesSessions,
     modelReviews: modelReviews || null,
     stakesConfig: stakesConfigRow?.payload || null,
-    stakesConfigUpdatedAt: stakesConfigRow?.updated_at || null
+    stakesConfigUpdatedAt: stakesConfigRow?.updated_at || null,
+    casesConfig: casesConfigRow?.payload || null,
+    casesConfigUpdatedAt: casesConfigRow?.updated_at || null
   };
   const cfg = adminData.stakesConfig;
   if (!stakesDraft || stakesDraft._dataset !== data.dataset_sha256) {
@@ -3956,6 +4146,21 @@ async function loadAdminData() {
       shuffle_per_reviewer: cfg?.shuffle_per_reviewer !== undefined ? Boolean(cfg.shuffle_per_reviewer) : true,
       locked: Boolean(cfg?.locked),
       notes: cfg?.notes || ''
+    };
+  }
+  const ccfg = adminData.casesConfig;
+  if (!casesDraft || casesDraft._dataset !== data.dataset_sha256) {
+    const sel = [...(ccfg?.selected || [])];
+    casesDraft = {
+      _dataset: data.dataset_sha256,
+      selected: sel,
+      selected_episodes: normalizeCaseEpisodes(sel, ccfg?.selected_episodes || {}, ccfg?.seed || ''),
+      count: ccfg?.count || 40,
+      seed: ccfg?.seed || `${new Date().toISOString().slice(0, 10)}-v3-40`,
+      mode: ccfg?.mode || 'balanced',
+      shuffle_per_reviewer: ccfg?.shuffle_per_reviewer !== undefined ? Boolean(ccfg.shuffle_per_reviewer) : true,
+      locked: Boolean(ccfg?.locked),
+      notes: ccfg?.notes || ''
     };
   }
 }
@@ -4084,18 +4289,132 @@ function buildAdminCsv() {
   return lines.join('\n');
 }
 
+function renderAdminCasesCohortCard() {
+  const cfg = adminData.casesConfig;
+  const activeSelected = cfg?.selected || [];
+  const activeEpisodes = normalizeCaseEpisodes(activeSelected, cfg?.selected_episodes || {}, cfg?.seed || '');
+  const activeCohortId = cfg?.cohort_id || (activeSelected.length ? computeCaseCohortId(activeSelected, activeEpisodes) : '');
+  const draft = casesDraft;
+  const draftSelected = draft.selected || [];
+  const draftEpisodes = normalizeCaseEpisodes(draftSelected, draft.selected_episodes || {}, draft.seed || '');
+  draft.selected_episodes = draftEpisodes;
+  const draftSet = new Set(draftSelected);
+  const draftCohortId = draftSelected.length ? computeCaseCohortId(draftSelected, draftEpisodes) : '';
+  const hasUnsaved = JSON.stringify(draftSelected) !== JSON.stringify(activeSelected)
+    || JSON.stringify(draftEpisodes) !== JSON.stringify(activeEpisodes)
+    || Boolean(draft.shuffle_per_reviewer) !== Boolean(cfg?.shuffle_per_reviewer ?? true)
+    || Boolean(draft.locked) !== Boolean(cfg?.locked ?? false);
+
+  const settingOrder = Object.keys(data.contexts || {});
+  const draftCounts = Object.fromEntries(settingOrder.map(s => [s, 0]));
+  for (const fid of draftSelected) {
+    const f = familyById.get(fid);
+    if (f && f.setting in draftCounts) draftCounts[f.setting]++;
+  }
+  const hasStakesCohort = Boolean(adminData.stakesConfig?.selected?.length);
+
+  return `<section class="card" style="margin-bottom:14px">
+    <div class="card-header">
+      <div>
+        <h2>Shared Case Review Cohort (Assigned Overlap Set)</h2>
+        <div style="font-size:12px;color:var(--muted);margin-top:2px">
+          ${cfg
+            ? `Active in DB: <strong>${activeSelected.length} cases</strong> · cohort <code>${escape(activeCohortId)}</code> · ${cfg.locked ? 'Locked' : 'Unlocked'} · updated ${escape(adminData.casesConfigUpdatedAt ? new Date(adminData.casesConfigUpdatedAt).toLocaleString() : '—')}`
+            : 'No case cohort published yet. Generate or pick 40 cases and click Save Cohort to DB—reviewers will only see these assigned cases.'}
+        </div>
+      </div>
+      <div class="admin-toolbar-group">
+        ${hasStakesCohort ? `<button type="button" id="cases-copy-stakes" class="sm">Copy from Stakes Cohort (${adminData.stakesConfig.selected.length})</button>` : ''}
+        <button type="button" id="admin-open-cases" class="primary sm">Open Case Review →</button>
+      </div>
+    </div>
+    <div class="card-body" style="display:flex;flex-direction:column;gap:14px">
+      <div class="create-user-grid">
+        <label class="field" style="margin:0">Sample Size
+          <input id="cases-count" type="number" min="1" max="${data.families.length}" value="${escape(draft.count)}">
+        </label>
+        <label class="field" style="margin:0">Random Seed
+          <input id="cases-seed" value="${escape(draft.seed)}">
+        </label>
+        <label class="field" style="margin:0">Sampling Mode
+          <select id="cases-mode">
+            <option value="balanced" ${draft.mode === 'balanced' ? 'selected' : ''}>Balanced across settings</option>
+            <option value="pooled" ${draft.mode === 'pooled' ? 'selected' : ''}>Uniform across families</option>
+          </select>
+        </label>
+        <button type="button" id="cases-generate">Generate Draft</button>
+      </div>
+
+      <div class="env-facts">
+        <span class="env-chip"><strong>Draft total:</strong> ${draftSelected.length} / ${data.families.length}</span>
+        ${settingOrder.map(s => `<span class="env-chip"><strong>${escape(names[s] || s)}:</strong> ${draftCounts[s]}</span>`).join('')}
+        ${draftCohortId ? `<span class="env-chip"><strong>Draft ID:</strong> <code>${escape(draftCohortId)}</code></span>` : ''}
+      </div>
+
+      <details class="drawer" style="margin-top:0">
+        <summary>Edit Exact Family IDs Manually (${draftSelected.length} selected)</summary>
+        <div class="drawer-body" style="display:flex;flex-direction:column;gap:12px">
+          <label class="field" style="margin:0">Paste family IDs (one per line or comma-separated)
+            <textarea id="cases-ids-text" style="min-height:90px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px" placeholder="slack:1&#10;academic-email:AE-01&#10;...">${escape(draftSelected.join('\n'))}</textarea>
+          </label>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <button type="button" id="cases-apply-text" class="sm">Apply Pasted IDs</button>
+            <button type="button" id="cases-clear-draft" class="sm" style="color:var(--red)">Clear Selection</button>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;max-height:260px;overflow-y:auto;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg)">
+            ${settingOrder.map(s => {
+              const fams = data.families.filter(f => f.setting === s);
+              return `<div>
+                <div style="font-size:11.5px;font-weight:700;color:var(--ink-2);margin-bottom:4px">${escape(names[s] || s)} (${draftCounts[s]}/${fams.length})</div>
+                ${fams.map(f => {
+                  const epId = draftSet.has(f.id) ? draftEpisodes[f.id] : '';
+                  return `<label style="display:flex;align-items:center;gap:6px;font-size:12px;padding:2px 0;cursor:pointer">
+                    <input type="checkbox" data-cases-fam="${escape(f.id)}" ${draftSet.has(f.id) ? 'checked' : ''}>
+                    <span>${escape(f.id)}${epId ? ` <small style="color:var(--muted)">(${escape(epId)})</small>` : ''}</span>
+                  </label>`;
+                }).join('')}
+              </div>`;
+            }).join('')}
+          </div>
+        </div>
+      </details>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;padding-top:4px">
+        <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center">
+          <label style="font-size:13px;display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+            <input type="checkbox" id="cases-shuffle" ${draft.shuffle_per_reviewer ? 'checked' : ''}>
+            Shuffle presentation order per reviewer (same ${draftSelected.length || 40} cases)
+          </label>
+          <label style="font-size:13px;display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+            <input type="checkbox" id="cases-locked" ${draft.locked ? 'checked' : ''}>
+            Lock cohort
+          </label>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          ${hasUnsaved ? '<span style="font-size:12px;color:var(--amber);font-weight:600">Unsaved changes</span>' : ''}
+          <button type="button" id="cases-save-cohort" class="primary" ${draftSelected.length ? '' : 'disabled'}>Save Cohort to DB</button>
+        </div>
+      </div>
+      <div id="cases-cohort-msg" style="font-size:12.5px"></div>
+    </div>
+  </section>`;
+}
+
 function renderAdminSessionsTab(userById) {
   const filterUser = $('admin-user-filter')?.value || '';
   const filtered = adminSessionRows().filter(r => !filterUser || r.user_id === filterUser);
+  const activeCaseCohortId = adminData.casesConfig?.cohort_id || '';
   const rowsHtml = filtered.map(row => {
     const u = userById.get(row.user_id);
     const st = summarizeSessionRow(row);
     const samp = row.payload?.sampling || {};
+    const sessCohortId = row.payload?.cohort_id || samp.cohort_id || '';
+    const isActiveCohort = activeCaseCohortId && sessCohortId === activeCaseCohortId;
     return `<tr>
       <td><strong>@${escape(u?.username || 'unknown')}</strong></td>
       <td>${escape(row.payload?.reviewer || row.reviewer || '—')}</td>
       <td>${escape(reviewFormat(row.payload))}</td>
-      <td><code>${escape(samp.setting || 'all')}</code> · ${escape(samp.mode || '')}<br><small style="color:var(--muted)">seed: ${escape(samp.seed || '')}</small></td>
+      <td>${sessCohortId ? `<code>${escape(sessCohortId)}</code> ${isActiveCohort ? '<span class="decision-badge" data-decision="keep">Active</span>' : '<span class="role-tag">Other</span>'}<br>` : ''}<code>${escape(samp.setting || 'all')}</code> · ${escape(samp.mode || '')}<br><small style="color:var(--muted)">seed: ${escape(samp.seed || '')}</small></td>
       <td><strong>${st.done} / ${st.total}</strong></td>
       <td>
         <span class="decision-badge" data-decision="keep">${st.keep} keep</span>
@@ -4111,7 +4430,8 @@ function renderAdminSessionsTab(userById) {
     </tr>`;
   }).join('');
 
-  return `<div class="card">
+  return `${renderAdminCasesCohortCard()}
+  <div class="card">
     <div class="card-header">
       <h2>Reviewer Sessions (${filtered.length})</h2>
       <div class="admin-toolbar-group">
@@ -4667,6 +4987,9 @@ function renderAdminPanel() {
     if (activeMode === 'stakes') enterStakesMode();
     else enterCasesMode();
   };
+  if ($('admin-open-cases')) {
+    $('admin-open-cases').onclick = () => enterCasesMode({ reloadCohort: true });
+  }
   if ($('admin-open-stakes')) {
     $('admin-open-stakes').onclick = () => enterStakesMode({ reloadCohort: true });
   }
@@ -4738,9 +5061,163 @@ function renderAdminPanel() {
           stakesSession = null;
           stakesCurrent = null;
         }
+        if (session?.id === delId) {
+          try { localStorage.removeItem(activeStoragePrefix() + delId); } catch {}
+          pendingSyncSessions.delete(delId);
+          sessions = sessions.filter(s => s.id !== delId);
+          session = null;
+          current = null;
+          episode = null;
+        }
         await loadAdminData();
         renderAdminPanel();
       } catch (e) { message(e.message, true); }
+    };
+  }
+  if ($('cases-copy-stakes')) {
+    $('cases-copy-stakes').onclick = () => {
+      const src = (adminData.stakesConfig?.selected || []).filter(id => familyById.has(id));
+      if (!src.length) return;
+      casesDraft.selected = [...new Set(src)];
+      casesDraft.count = casesDraft.selected.length;
+      casesDraft.selected_episodes = normalizeCaseEpisodes(casesDraft.selected, casesDraft.selected_episodes, casesDraft.seed);
+      casesDraft.mode = 'manual';
+      renderAdminPanel();
+      if ($('cases-cohort-msg')) {
+        $('cases-cohort-msg').style.color = 'var(--green)';
+        $('cases-cohort-msg').textContent = `Copied ${casesDraft.selected.length} families from Stakes Cohort into draft. Click Save Cohort to DB to publish.`;
+      }
+    };
+  }
+  if ($('cases-generate')) {
+    $('cases-generate').onclick = () => {
+      const count = Number($('cases-count').value);
+      const seed = $('cases-seed').value.trim();
+      const mode = $('cases-mode').value;
+      if (!Number.isInteger(count) || count < 1 || count > data.families.length) {
+        message(`Choose between 1 and ${data.families.length} cases.`, true);
+        return;
+      }
+      if (!seed) {
+        message('Enter a seed to generate a reproducible case cohort.', true);
+        return;
+      }
+      const { selected, selectedEpisodes } = sampleCases(data.families, count, seed, mode === 'balanced');
+      casesDraft.count = count;
+      casesDraft.seed = seed;
+      casesDraft.mode = mode;
+      casesDraft.selected = selected;
+      casesDraft.selected_episodes = selectedEpisodes;
+      renderAdminPanel();
+    };
+  }
+  if ($('cases-apply-text')) {
+    $('cases-apply-text').onclick = () => {
+      const raw = ($('cases-ids-text')?.value || '').split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
+      const unique = [...new Set(raw)];
+      const invalid = unique.filter(id => !familyById.has(id));
+      const valid = unique.filter(id => familyById.has(id));
+      casesDraft.selected = valid;
+      casesDraft.count = valid.length || casesDraft.count;
+      casesDraft.selected_episodes = normalizeCaseEpisodes(valid, casesDraft.selected_episodes, casesDraft.seed);
+      casesDraft.mode = 'manual';
+      renderAdminPanel();
+      if ($('cases-cohort-msg')) {
+        $('cases-cohort-msg').style.color = invalid.length ? 'var(--amber)' : 'var(--green)';
+        $('cases-cohort-msg').textContent = invalid.length
+          ? `Applied ${valid.length} valid IDs. Ignored unknown IDs: ${invalid.join(', ')}`
+          : `Applied ${valid.length} family IDs to draft.`;
+      }
+    };
+  }
+  if ($('cases-clear-draft')) {
+    $('cases-clear-draft').onclick = () => {
+      casesDraft.selected = [];
+      casesDraft.selected_episodes = {};
+      casesDraft.mode = 'manual';
+      renderAdminPanel();
+    };
+  }
+  for (const cb of document.querySelectorAll('[data-cases-fam]')) {
+    cb.onchange = () => {
+      const fid = cb.dataset.casesFam;
+      const set = new Set(casesDraft.selected || []);
+      if (cb.checked) set.add(fid);
+      else set.delete(fid);
+      casesDraft.selected = [...set];
+      casesDraft.selected_episodes = normalizeCaseEpisodes(casesDraft.selected, casesDraft.selected_episodes, casesDraft.seed);
+      casesDraft.mode = 'manual';
+      renderAdminPanel();
+    };
+  }
+  if ($('cases-shuffle')) {
+    $('cases-shuffle').onchange = e => {
+      casesDraft.shuffle_per_reviewer = e.target.checked;
+      renderAdminPanel();
+    };
+  }
+  if ($('cases-locked')) {
+    $('cases-locked').onchange = e => {
+      casesDraft.locked = e.target.checked;
+      renderAdminPanel();
+    };
+  }
+  if ($('cases-save-cohort')) {
+    $('cases-save-cohort').onclick = async () => {
+      const selected = [...new Set(casesDraft.selected || [])].filter(id => familyById.has(id));
+      if (!selected.length) {
+        message('Select at least 1 case before saving.', true);
+        return;
+      }
+      const selectedEpisodes = normalizeCaseEpisodes(selected, casesDraft.selected_episodes, casesDraft.seed);
+      const nextCohortId = computeCaseCohortId(selected, selectedEpisodes);
+      const prevCohortId = adminData.casesConfig?.cohort_id || '';
+      const activeCohortSessions = (adminData.sessions || []).filter(
+        r => r.payload?.schema_version === SCHEMA_VERSION && (r.payload?.cohort_id || r.payload?.sampling?.cohort_id) === prevCohortId
+      );
+      if (prevCohortId && prevCohortId !== nextCohortId && activeCohortSessions.length > 0) {
+        if (!confirm('Reviewers have already started sessions on the previous case cohort. Update the active cohort anyway?')) return;
+      }
+      const msgEl = $('cases-cohort-msg');
+      if (msgEl) { msgEl.style.color = 'var(--muted)'; msgEl.textContent = 'Saving case cohort to database…'; }
+      try {
+        const payload = {
+          cohort_id: nextCohortId,
+          selected,
+          selected_episodes: selectedEpisodes,
+          count: selected.length,
+          seed: casesDraft.seed || '',
+          mode: casesDraft.mode || 'balanced',
+          shuffle_per_reviewer: Boolean(casesDraft.shuffle_per_reviewer),
+          locked: Boolean(casesDraft.locked),
+          notes: casesDraft.notes || ''
+        };
+        await supaJson('/rest/v1/review_configs?on_conflict=key', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+          body: JSON.stringify({
+            key: casesConfigKey(),
+            dataset_sha256: data.dataset_sha256,
+            payload,
+            updated_by: authState?.user?.id || null,
+            updated_at: new Date().toISOString()
+          })
+        });
+        casesDraft = null;
+        casesCohortConfig = payload;
+        casesCohortLoaded = true;
+        session = null;
+        current = null;
+        episode = null;
+        await loadAdminData();
+        renderAdminPanel();
+        if ($('cases-cohort-msg')) {
+          $('cases-cohort-msg').style.color = 'var(--green)';
+          $('cases-cohort-msg').textContent = `Saved cohort ${nextCohortId} (${selected.length} cases) to database.`;
+        }
+      } catch (err) {
+        if (msgEl) { msgEl.style.color = 'var(--red)'; msgEl.textContent = `Save failed: ${err.message}`; }
+      }
     };
   }
   if ($('stakes-generate')) {
@@ -5030,6 +5507,22 @@ async function enterAuthenticatedApp() {
   initDatasetControls();
   loadOnboardingState();
   await loadSessions();
+  try {
+    const cfgRows = await supaJson(
+      `/rest/v1/review_configs?key=eq.${encodeURIComponent(casesConfigKey())}&select=payload`
+    );
+    casesCohortConfig = cfgRows?.[0]?.payload || null;
+    casesCohortLoaded = true;
+  } catch {
+    casesCohortConfig = null;
+    casesCohortLoaded = false;
+  }
+  const validCaseCohort = (casesCohortConfig?.selected || []).filter(id => familyById.has(id));
+  if (casesCohortConfig && validCaseCohort.length) {
+    session = await loadOrCreateCaseCohortSession(casesCohortConfig);
+  } else {
+    session = null;
+  }
   sessionOptions();
   syncModeUi();
   queue();
@@ -5042,8 +5535,11 @@ async function enterAuthenticatedApp() {
     await enterStakesMode({ reloadCohort: true });
   } else if (location.hash === '#onboarding') {
     openOnboarding(0);
-  } else if (sessions.length) openSession(sessions[0]);
-  else intro();
+  } else if (session && (Object.keys(session.reviews || {}).length > 0 || onboardingDoneCount() === ONBOARDING_TASKS.length)) {
+    openSession(session);
+  } else {
+    intro();
+  }
 }
 
 window.addEventListener('hashchange', () => {

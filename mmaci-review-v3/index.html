@@ -2150,11 +2150,15 @@ function openOnboarding(idx = 0) {
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
+function isOnboardingReady(st) {
+  return V3_QUESTIONS.every(q => ['yes', 'unsure', 'no'].includes(st.ratings[q.id])) && Boolean(st.final_label);
+}
+
 function renderOnboarding() {
   const task = ONBOARDING_TASKS[onboardingIdx];
   const st = onboardingEntry(task.id);
   const info = SETTING_INFO[task.setting] || { name: task.setting, role: 'AI Assistant' };
-  const ready = V3_QUESTIONS.every(q => ['yes', 'unsure', 'no'].includes(st.ratings[q.id])) && Boolean(st.final_label);
+  const ready = isOnboardingReady(st);
   const done = onboardingDoneCount();
   const isLast = onboardingIdx === ONBOARDING_TASKS.length - 1;
 
@@ -2277,7 +2281,7 @@ function renderOnboarding() {
       </div>
 
       <div class="step-footer">
-        <span style="font-size:12.5px;color:var(--muted)">${ready ? 'Ready to check against gold labels.' : 'Answer all 3 questions and choose a verdict to check.'}</span>
+        <span id="onb-status-hint" style="font-size:12.5px;color:var(--muted)">${ready ? 'Ready to check against gold labels.' : 'Answer all 3 questions and choose a verdict to check.'}</span>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button type="button" id="onb-check" class="primary" ${ready ? '' : 'disabled'}>${st.checked ? 'Re-check Answers' : 'Check against Gold Labels'}</button>
           ${st.checked && !isLast ? `<button type="button" id="onb-next">Next Practice Task →</button>` : ''}
@@ -2320,11 +2324,12 @@ function renderOnboarding() {
     enterCasesMode();
   };
   $('onb-check').onclick = () => {
-    if (!ready) return;
+    if (!isOnboardingReady(st)) return;
     st.checked = true;
     saveOnboardingState();
     updateOnboardingBadge();
     renderOnboarding();
+    document.querySelector('.gold-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   };
   if ($('onb-next')) $('onb-next').onclick = () => openOnboarding(onboardingIdx + 1);
   if ($('onb-start-review')) {
@@ -3680,8 +3685,13 @@ document.addEventListener('change', event => {
       return;
     }
     saveOnboardingState();
-    const ready = V3_QUESTIONS.every(q => ['yes', 'unsure', 'no'].includes(st.ratings[q.id])) && Boolean(st.final_label);
+    const ready = isOnboardingReady(st);
     if ($('onb-check')) $('onb-check').disabled = !ready;
+    if ($('onb-status-hint')) {
+      $('onb-status-hint').textContent = ready
+        ? 'Ready to check against gold labels.'
+        : 'Answer all 3 questions and choose a verdict to check.';
+    }
     return;
   }
   if (activeMode === 'stakes') {

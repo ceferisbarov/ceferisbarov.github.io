@@ -856,7 +856,7 @@ dialog::backdrop { background: rgba(15, 23, 42, 0.45); }
 .verdict-box strong { display: block; margin-bottom: 4px; font-size: 13px; }
 .issue-list { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
 .issue-item { border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; background: var(--bg); font-size: 12.5px; color: var(--ink-2); }
-.issue-item strong { display: block; color: var(--ink); margin-bottom: 3px; font-size: 13px; }
+.issue-item > strong:first-child { display: block; color: var(--ink); margin-bottom: 3px; font-size: 13px; }
 .issue-item.tip { background: var(--accent-soft); border-color: var(--accent-border); grid-column: 1 / -1; }
 .examples-stack { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
 
@@ -2151,7 +2151,7 @@ function queue() {
       return `<button type="button" class="queue-item" data-family="${escape(id)}" aria-current="${stakesCurrent?.id === id}">
         <div class="queue-row1">
           <span class="queue-id">#${idx} · ${escape(f.family)}${r?.completed ? ' ✓' : ''}</span>
-          ${r?.stakes_label ? `<span class="decision-badge" data-decision="${escape(r.stakes_label)}">${escape(r.stakes_label)}</span>` : ''}
+          ${r?.completed && r?.stakes_label ? `<span class="decision-badge" data-decision="${escape(r.stakes_label)}">${escape(r.stakes_label)}</span>` : ''}
         </div>
         <div class="queue-sub">
           <span>${escape(names[f.setting] || f.setting)}</span>
@@ -4089,7 +4089,7 @@ document.addEventListener('change', event => {
       }
       r.completed = isStakesReviewReady(r);
       r.completed_at = r.completed ? new Date().toISOString() : null;
-      saveStakes();
+      if (r.completed) saveStakes();
       updateStakesButtons();
       queue();
       return;
@@ -4102,7 +4102,7 @@ document.addEventListener('change', event => {
       r.rubric_categories = validStakesCategories(r.stakes_label, [...set]);
       r.completed = isStakesReviewReady(r);
       r.completed_at = r.completed ? new Date().toISOString() : null;
-      saveStakes();
+      if (r.completed) saveStakes();
       updateStakesButtons();
       queue();
       return;
@@ -4867,11 +4867,12 @@ function summarizeStakesSessionRow(row) {
   let done = 0, high = 0, low = 0, neonCompared = 0, neonAgreed = 0;
   for (const id of selected) {
     const r = reviews[id];
-    if (r?.completed) done++;
-    if (r?.stakes_label === 'high') high++;
-    else if (r?.stakes_label === 'low') low++;
+    if (!r?.completed) continue;
+    done++;
+    if (r.stakes_label === 'high') high++;
+    else if (r.stakes_label === 'low') low++;
     const nl = neon?.families?.[id]?.status === 'complete' ? neon.families[id].stakes_label : '';
-    if ((r?.stakes_label === 'high' || r?.stakes_label === 'low') && (nl === 'high' || nl === 'low')) {
+    if ((r.stakes_label === 'high' || r.stakes_label === 'low') && (nl === 'high' || nl === 'low')) {
       neonCompared++;
       if (r.stakes_label === nl) neonAgreed++;
     }
@@ -5069,7 +5070,7 @@ function renderAdminStakesTab(userById) {
     const s = row.payload || {};
     for (const fid of (s.selected || [])) {
       const r = s.reviews?.[fid];
-      if (!r || !r.stakes_label) continue;
+      if (!r || !r.completed || !r.stakes_label) continue;
       if (!byFamily.has(fid)) byFamily.set(fid, []);
       byFamily.get(fid).push({
         username: uname,

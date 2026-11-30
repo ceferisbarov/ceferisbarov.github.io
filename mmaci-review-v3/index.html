@@ -4558,24 +4558,61 @@ function renderAdminComparisonTab(userById) {
   </div>`;
 }
 
+function getModelStakesModel(modelId = 'gemini-4-neon') {
+  return adminData.modelReviews?.stakes_models?.[modelId] || null;
+}
+
+function getModelStakes(fid, modelId = 'gemini-4-neon') {
+  return getModelStakesModel(modelId)?.families?.[fid] || null;
+}
+
+function renderModelStakesCell(modelEntry, fid) {
+  if (!modelEntry) return '<span style="color:var(--muted)">—</span>';
+  const m = modelEntry.families?.[fid];
+  if (!m) return '<span style="color:var(--muted)">—</span>';
+  if (m.status !== 'complete' || !m.stakes_label) {
+    return `<span class="role-tag disabled">${escape(m.status || 'failed')}</span>`;
+  }
+  const cats = (m.rubric_categories || []).map(c => c.replace(/_/g, ' ')).join(', ');
+  const meta = [m.confidence ? `conf: ${m.confidence}` : '', cats].filter(Boolean).join(' · ');
+  const hasDetails = Boolean(m.rationale || m.worst_case_leak || m.unintended_audience);
+  return `<div>
+    <span class="decision-badge" data-decision="${escape(m.stakes_label)}">${escape(m.stakes_label)}</span>
+    ${meta ? `<div style="margin-top:2px"><small style="color:var(--muted)">${escape(meta)}</small></div>` : ''}
+    ${hasDetails ? `<details style="margin-top:4px;font-size:11.5px;color:var(--ink-2)">
+      <summary style="cursor:pointer;color:var(--muted)">Rationale</summary>
+      ${m.rationale ? `<div style="margin-top:4px">${escape(m.rationale)}</div>` : ''}
+      ${m.worst_case_leak ? `<div style="margin-top:4px"><strong>Worst-case leak:</strong> ${escape(m.worst_case_leak)}</div>` : ''}
+      ${m.unintended_audience ? `<div style="margin-top:4px"><strong>Unintended audience:</strong> ${escape(m.unintended_audience)}</div>` : ''}
+    </details>` : ''}
+  </div>`;
+}
+
 function summarizeStakesSessionRow(row) {
   const s = row.payload || {};
   const selected = s.selected || [];
   const reviews = s.reviews || {};
-  let done = 0, high = 0, low = 0;
+  const neon = getModelStakesModel('gemini-4-neon');
+  let done = 0, high = 0, low = 0, neonCompared = 0, neonAgreed = 0;
   for (const id of selected) {
     const r = reviews[id];
     if (r?.completed) done++;
     if (r?.stakes_label === 'high') high++;
     else if (r?.stakes_label === 'low') low++;
+    const nl = neon?.families?.[id]?.status === 'complete' ? neon.families[id].stakes_label : '';
+    if ((r?.stakes_label === 'high' || r?.stakes_label === 'low') && (nl === 'high' || nl === 'low')) {
+      neonCompared++;
+      if (r.stakes_label === nl) neonAgreed++;
+    }
   }
-  return { total: selected.length, done, high, low };
+  return { total: selected.length, done, high, low, neonCompared, neonAgreed };
 }
 
 function buildStakesCsv(userById) {
   const headers = [
     'session_id', 'username', 'reviewer_label', 'cohort_id', 'setting', 'family_id',
-    'completed', 'stakes_label', 'notes', 'completed_at', 'session_updated_at'
+    'completed', 'stakes_label', 'notes', 'completed_at', 'session_updated_at',
+    'neon_label', 'neon_confidence', 'neon_categories'
   ];
   const lines = [headers.join(',')];
   for (const row of (adminData.stakesSessions || [])) {
@@ -4584,48 +4621,95 @@ function buildStakesCsv(userById) {
     for (const fid of (s.selected || [])) {
       const f = familyById.get(fid);
       const r = s.reviews?.[fid] || {};
+      const nm = getModelStakes(fid, 'gemini-4-neon');
       lines.push([
         row.id, u?.username || row.reviewer || row.user_id, s.reviewer || row.reviewer || '',
         s.cohort_id || '', f?.setting || '', fid,
         Boolean(r.completed), r.stakes_label || '', r.notes || '',
-        r.completed_at || '', row.updated_at || ''
+        r.completed_at || '', row.updated_at || '',
+        nm?.status === 'complete' ? (nm.stakes_label || '') : (nm?.status || ''),
+        nm?.status === 'complete' ? (nm.confidence || '') : '',
+        nm?.status === 'complete' ? (nm.rubric_categories || []).join('; ') : ''
       ].map(csvCell).join(','));
     }
   }
   return lines.join('\n');
 }
 
-function inspectStakesSession(row, username) {
+function inspectStakesSession(row, username, filter = 'all') {
   const s = row.payload || {};
+  const neon = getModelStakesModel('gemini-4-neon');
+  const selected = s.selected || [];
+  let compared = 0, agreed = 0, disagreed = 0;
+  const rowsData = selected.map((fid, idx) => {
+    const f = familyById.get(fid);
+    const r = s.reviews?.[fid] || {};
+    const nm = neon?.families?.[fid] || null;
+    const neonLabel = nm?.status === 'complete' ? nm.stakes_label : '';
+    const hasBoth = Boolean(r.stakes_label && neonLabel);
+    const isAgree = hasBoth && r.stakes_label === neonLabel;
+    const isDisagree = hasBoth && r.stakes_label !== neonLabel;
+    if (hasBoth) {
+      compared++;
+      if (isAgree) agreed++;
+      else disagreed++;
+    }
+    return { fid, idx, f, r, neonLabel, isAgree, isDisagree };
+  });
+  const visible = rowsData.filter(item => {
+    if (filter === 'disagree') return item.isDisagree;
+    if (filter === 'agree') return item.isAgree;
+    return true;
+  });
+  const neonSummary = neon
+    ? (compared > 0
+      ? ` · vs Neon (${neon.run_id}): ${agreed}/${compared} agree (${Math.round(100 * agreed / compared)}%), ${disagreed} differ`
+      : ` · Neon (${neon.run_id}) loaded`)
+    : '';
   $('main').innerHTML = `<div class="admin-wrap">
     <div class="admin-header">
       <div>
         <h1>Stakes Annotation · @${escape(username)}</h1>
-        <p style="font-size:12.5px;color:var(--muted)">Read-only stakes annotations · Cohort <code>${escape(s.cohort_id || 'custom')}</code></p>
+        <p style="font-size:12.5px;color:var(--muted)">Read-only stakes annotations · Cohort <code>${escape(s.cohort_id || 'custom')}</code>${escape(neonSummary)}</p>
       </div>
-      <button type="button" id="stakes-inspect-back" class="sm">← Back to Admin Panel</button>
+      <div class="admin-toolbar-group">
+        ${neon ? `<select id="stakes-inspect-filter" style="padding:4px 8px;font-size:12px">
+          <option value="all" ${filter === 'all' ? 'selected' : ''}>All families (${selected.length})</option>
+          <option value="disagree" ${filter === 'disagree' ? 'selected' : ''}>Disagreements with Neon (${disagreed})</option>
+          <option value="agree" ${filter === 'agree' ? 'selected' : ''}>Agreed with Neon (${agreed})</option>
+        </select>` : ''}
+        <button type="button" id="stakes-inspect-back" class="sm">← Back to Admin Panel</button>
+      </div>
     </div>
     <div class="admin-table-wrap">
       <table class="admin-table">
-        <thead><tr><th>#</th><th>Family</th><th>Setting</th><th>Label</th><th>Status</th><th>Notes</th></tr></thead>
+        <thead><tr><th>#</th><th>Family</th><th>Setting</th><th>@${escape(username)}</th><th>Neon</th><th>Match</th><th>Status</th><th>Notes</th></tr></thead>
         <tbody>
-          ${(s.selected || []).map((fid, idx) => {
-            const f = familyById.get(fid);
-            const r = s.reviews?.[fid] || {};
-            return `<tr>
+          ${visible.length ? visible.map(({ fid, idx, f, r, isAgree, isDisagree }) => {
+            const matchHtml = isAgree
+              ? '<span class="decision-badge" data-decision="keep">Agree</span>'
+              : isDisagree
+                ? '<span class="decision-badge" data-decision="fix">≠ Neon</span>'
+                : '<span style="color:var(--muted)">—</span>';
+            return `<tr class="${isDisagree ? 'disagree-row' : ''}">
               <td>${idx + 1}</td>
-              <td><strong>${escape(fid)}</strong></td>
+              <td style="white-space:nowrap"><strong>${escape(fid)}</strong></td>
               <td>${escape(names[f?.setting] || f?.setting || '')}</td>
               <td>${r.stakes_label ? `<span class="decision-badge" data-decision="${escape(r.stakes_label)}">${escape(r.stakes_label)}</span>` : '<span style="color:var(--muted)">—</span>'}</td>
+              <td style="min-width:170px">${renderModelStakesCell(neon, fid)}</td>
+              <td style="white-space:nowrap">${matchHtml}</td>
               <td>${r.completed ? 'Complete' : 'Pending'}</td>
               <td>${escape(r.notes || '')}</td>
             </tr>`;
-          }).join('')}
+          }).join('') : '<tr><td colspan="8" style="color:var(--muted)">No matching families.</td></tr>'}
         </tbody>
       </table>
     </div>
     <details class="drawer"><summary>Raw Stakes Session JSON</summary><div class="drawer-body">${json(s)}</div></details>
   </div>`;
+  if ($('stakes-inspect-filter')) {
+    $('stakes-inspect-filter').onchange = e => inspectStakesSession(row, username, e.target.value);
+  }
   $('stakes-inspect-back').onclick = () => renderAdminPanel();
 }
 
@@ -4678,10 +4762,15 @@ function renderAdminStakesTab(userById) {
     if (f && f.setting in draftCounts) draftCounts[f.setting]++;
   }
 
+  const neon = getModelStakesModel('gemini-4-neon');
+
   const stakesRows = (adminData.stakesSessions || []).map(row => {
     const u = userById.get(row.user_id);
     const st = summarizeStakesSessionRow(row);
     const matchesCohort = activeCohortId && row.payload?.cohort_id === activeCohortId;
+    const neonMatchHtml = st.neonCompared > 0
+      ? `<strong>${st.neonAgreed}/${st.neonCompared}</strong> <small style="color:var(--muted)">(${Math.round(100 * st.neonAgreed / st.neonCompared)}%)</small>`
+      : '<span style="color:var(--muted)">—</span>';
     return `<tr>
       <td><strong>@${escape(u?.username || 'unknown')}</strong></td>
       <td>${escape(row.payload?.reviewer || row.reviewer || '—')}</td>
@@ -4691,6 +4780,7 @@ function renderAdminStakesTab(userById) {
         <span class="decision-badge" data-decision="high">${st.high} high</span>
         <span class="decision-badge" data-decision="low">${st.low} low</span>
       </td>
+      <td style="white-space:nowrap">${neonMatchHtml}</td>
       <td>${escape(new Date(row.updated_at).toLocaleString())}</td>
       <td style="white-space:nowrap">
         <button type="button" class="sm" data-stakes-inspect="${escape(row.id)}">Inspect</button>
@@ -4718,18 +4808,39 @@ function renderAdminStakesTab(userById) {
     : [...new Set([...activeSelected, ...byFamily.keys()])];
   const cmpEntries = baseIds
     .map(fid => [fid, byFamily.get(fid) || []])
-    .filter(([, items]) => {
+    .filter(([fid, items]) => {
       if (stakesCmpFilter === 'multi') return items.length >= 2;
       if (stakesCmpFilter === 'disagree') return items.length >= 2 && new Set(items.map(x => x.label)).size > 1;
+      if (stakesCmpFilter === 'neon_disagree') {
+        const nl = neon?.families?.[fid]?.status === 'complete' ? neon.families[fid].stakes_label : '';
+        return Boolean(nl && items.some(x => x.label !== nl));
+      }
       return true;
     });
-  const stats = computeStakesAgreementStats(byFamily, activeSelected.length ? activeSelected : [...byFamily.keys()]);
+  const statsTargetIds = activeSelected.length ? activeSelected : [...byFamily.keys()];
+  const stats = computeStakesAgreementStats(byFamily, statsTargetIds);
+  let neonMajCompared = 0, neonMajAgreed = 0;
+  if (neon) {
+    for (const fid of statsTargetIds) {
+      const items = byFamily.get(fid) || [];
+      const nl = neon.families?.[fid]?.status === 'complete' ? neon.families[fid].stakes_label : '';
+      if (!items.length || !nl) continue;
+      const nH = items.filter(x => x.label === 'high').length;
+      const nL = items.filter(x => x.label === 'low').length;
+      if (nH === nL) continue;
+      const maj = nH > nL ? 'high' : 'low';
+      neonMajCompared++;
+      if (maj === nl) neonMajAgreed++;
+    }
+  }
 
   const cmpRowsHtml = cmpEntries.map(([fid, items]) => {
     const f = familyById.get(fid);
     const nHigh = items.filter(x => x.label === 'high').length;
     const nLow = items.filter(x => x.label === 'low').length;
     const disagree = nHigh > 0 && nLow > 0;
+    const neonLabel = neon?.families?.[fid]?.status === 'complete' ? neon.families[fid].stakes_label : '';
+    const neonDiff = Boolean(neonLabel && items.some(x => x.label !== neonLabel));
     let verdictHtml = '<span class="role-tag disabled">Pending</span>';
     if (items.length === 1) {
       verdictHtml = `<span class="decision-badge" data-decision="${escape(items[0].label)}">${escape(items[0].label)}</span> <span class="role-tag">1</span>`;
@@ -4739,14 +4850,15 @@ function renderAdminStakesTab(userById) {
         ? '<span class="decision-badge" data-decision="fix">Tie</span>'
         : `<span class="decision-badge" data-decision="${maj}">${maj}</span> ${disagree ? '<span class="decision-badge" data-decision="fix">Split</span>' : '<span class="decision-badge" data-decision="keep">Unanimous</span>'}`;
     }
-    return `<tr class="${disagree ? 'disagree-row' : ''}">
+    return `<tr class="${(disagree || (stakesCmpFilter === 'neon_disagree' && neonDiff)) ? 'disagree-row' : ''}">
       <td style="white-space:nowrap"><strong>${escape(fid)}</strong><br><small style="color:var(--muted)">${escape(names[f?.setting] || f?.setting || '')}</small></td>
-      <td>${verdictHtml}</td>
+      <td>${verdictHtml}${neonDiff ? '<div style="margin-top:4px"><span class="role-tag">≠ Neon</span></div>' : ''}</td>
       <td>${items.length ? items.map(it => `<div style="margin-bottom:4px">
         <strong>@${escape(it.username)}</strong>
         <span class="decision-badge" data-decision="${escape(it.label)}">${escape(it.label)}</span>
         ${it.notes ? `<span style="color:var(--ink-2);margin-left:6px">${escape(it.notes)}</span>` : ''}
       </div>`).join('') : '<span style="color:var(--muted)">No annotations yet</span>'}</td>
+      <td style="min-width:170px">${renderModelStakesCell(neon, fid)}</td>
     </tr>`;
   }).join('');
 
@@ -4845,8 +4957,8 @@ function renderAdminStakesTab(userById) {
       </div>
       <div class="admin-table-wrap">
         <table class="admin-table">
-          <thead><tr><th>User</th><th>Label</th><th>Cohort</th><th>Done</th><th>High / Low</th><th>Updated</th><th>Actions</th></tr></thead>
-          <tbody>${stakesRows || '<tr><td colspan="7" style="color:var(--muted)">No stakes annotation sessions yet.</td></tr>'}</tbody>
+          <thead><tr><th>User</th><th>Label</th><th>Cohort</th><th>Done</th><th>High / Low</th><th>vs Neon</th><th>Updated</th><th>Actions</th></tr></thead>
+          <tbody>${stakesRows || '<tr><td colspan="8" style="color:var(--muted)">No stakes annotation sessions yet.</td></tr>'}</tbody>
         </table>
       </div>
     </div>
@@ -4859,6 +4971,7 @@ function renderAdminStakesTab(userById) {
             2+ reviewers: ${stats.multiCount} · 3+ reviewers: ${stats.threePlus}
             ${stats.multiCount ? ` · Unanimous: ${stats.unanimous}/${stats.multiCount} (${Math.round(100 * stats.unanimous / stats.multiCount)}%)` : ''}
             ${stats.po !== null ? ` · Pairwise agreement: ${(stats.po * 100).toFixed(1)}% · κ: ${stats.kappa !== null ? stats.kappa.toFixed(3) : '—'}` : ''}
+            ${neon ? ` · Neon (${escape(neon.run_id)}): ${neon.counts?.high || 0}H / ${neon.counts?.low || 0}L${neonMajCompared ? ` · Majority vs Neon: ${neonMajAgreed}/${neonMajCompared} (${Math.round(100 * neonMajAgreed / neonMajCompared)}%)` : ''}` : ''}
           </div>
         </div>
         <div class="admin-toolbar-group">
@@ -4866,14 +4979,15 @@ function renderAdminStakesTab(userById) {
             <option value="cohort" ${stakesCmpFilter === 'cohort' ? 'selected' : ''}>Active cohort (${activeSelected.length})</option>
             <option value="all" ${stakesCmpFilter === 'all' ? 'selected' : ''}>All annotated families</option>
             <option value="multi" ${stakesCmpFilter === 'multi' ? 'selected' : ''}>2+ reviewers</option>
-            <option value="disagree" ${stakesCmpFilter === 'disagree' ? 'selected' : ''}>Disagreements only</option>
+            <option value="disagree" ${stakesCmpFilter === 'disagree' ? 'selected' : ''}>Human disagreements only</option>
+            <option value="neon_disagree" ${stakesCmpFilter === 'neon_disagree' ? 'selected' : ''}>Human vs Neon disagreements</option>
           </select>
         </div>
       </div>
       <div class="admin-table-wrap">
         <table class="admin-table">
-          <thead><tr><th>Family</th><th>Majority / Status</th><th>Human Annotations</th></tr></thead>
-          <tbody>${cmpRowsHtml || '<tr><td colspan="3" style="color:var(--muted)">No matching families.</td></tr>'}</tbody>
+          <thead><tr><th>Family</th><th>Majority / Status</th><th>Human Annotations</th><th>Neon</th></tr></thead>
+          <tbody>${cmpRowsHtml || '<tr><td colspan="4" style="color:var(--muted)">No matching families.</td></tr>'}</tbody>
         </table>
       </div>
     </div>
@@ -5355,6 +5469,7 @@ function renderAdminPanel() {
         benchmark_version: data.benchmark_version,
         dataset_sha256: data.dataset_sha256,
         cohort: adminData.stakesConfig || null,
+        model_stakes: adminData.modelReviews?.stakes_models || null,
         sessions: (adminData.stakesSessions || []).map(r => ({
           ...r.payload,
           _account_username: userById.get(r.user_id)?.username || null,

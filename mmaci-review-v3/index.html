@@ -6203,7 +6203,44 @@ async function showAuditMedia(item) {
   } catch (e) { box.textContent='Media unavailable. '+e.message; }
 }
 
-function auditExport(csv) {
+function auditDownload(content, filename, type='application/json') {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([content], {type}));
+  link.download = filename;
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),10000);
+}
+
+function auditJson(currentOnly) {
+  const s = auditSession;
+  const pos = auditIndex + 1;
+  const instructions = [...$('sr-instructions').querySelectorAll('p')].map(p => p.textContent);
+  const withFields = item => ({...item, review_fields: auditFields(item)});
+  const metadata = {
+    review_instructions: instructions,
+    step_numbering: 'Displayed steps start at 1. Each event and request uses a zero-based seq.',
+    submitted: s.submitted,
+    exported_at: new Date().toISOString()
+  };
+  if (!currentOnly) {
+    const full = {...s, ...metadata, items: s.items.map(withFields)};
+    auditDownload(JSON.stringify(full,null,2), 'mmaci-semantic-'+s.reviewer+'.json');
+    return;
+  }
+  const page = {
+    ...metadata, trajectory: pos, ...withFields(s.items[auditIndex]),
+    labels: s.labels[pos] || {}
+  };
+  if (s.answers) {
+    page.answer = s.answers[auditIndex];
+    page.adjudication = s.adjudication[pos] || {};
+    page.overlap = Object.fromEntries(Object.entries(s.overlap || {})
+      .filter(([,rows])=>rows[pos]).map(([name,rows])=>[name,rows[pos]]));
+  }
+  auditDownload(JSON.stringify(page,null,2), 'mmaci-semantic-page-'+String(pos).padStart(2,'0')+'.json');
+}
+
+function auditCsv() {
   const s = auditSession;
   const rows = [['trajectory','field','human','machine','adjudicated']];
   s.items.forEach((item,i) => {
@@ -6214,12 +6251,8 @@ function auditExport(csv) {
     }
   });
   const quote = v => '"' + String(v??'').replace(/^[=+@-]/,"'$&").replaceAll('"','""') + '"';
-  const content = csv ? rows.map(r=>r.map(quote).join(',')).join('\r\n') : JSON.stringify(s,null,2);
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(new Blob([content],{type:csv?'text/csv':'application/json'}));
-  link.download = 'mmaci-semantic-'+s.reviewer+(csv?'.csv':'.json');
-  link.click();
-  setTimeout(()=>URL.revokeObjectURL(link.href),10000);
+  const content = rows.map(r=>r.map(quote).join(',')).join('\r\n');
+  auditDownload(content, 'mmaci-semantic-'+s.reviewer+'.csv', 'text/csv');
 }
 
 function auditMachine(answer,key) {
@@ -6288,13 +6321,14 @@ function drawAudit() {
       <button data-exit="">Case Review</button><button data-exit="#stakes">Stakes Review</button>
       <button class="primary" aria-current="page">Semantic Review</button>
       <span style="margin-left:auto">@${escape(profile.username)}</span>
-      <button id="sr-json">JSON</button><button id="sr-csv">CSV</button><button id="sr-logout">Sign out</button>
+      <button id="sr-json">All reviews JSON</button><button id="sr-csv">CSV</button><button id="sr-logout">Sign out</button>
     </nav>
     <div class="sr-row sr-head">
       <div class="sr-row"><button id="sr-prev" ${pos===1?'disabled':''}>←</button>
       <select id="sr-jump" aria-label="Trajectory">${s.items.map((t,i)=>
         `<option value="${i}" ${i===auditIndex?'selected':''}>${disagreements(i)?'Δ':s.labels[i+1]?.done?'✓':'○'} ${i+1} · ${escape(t.setting)}</option>`).join('')}</select>
-      <button id="sr-forward" ${pos===s.items.length?'disabled':''}>→</button></div>
+      <button id="sr-forward" ${pos===s.items.length?'disabled':''}>→</button>
+      <button id="sr-page-json" title="Full trace, rubric, questions, responses and file references for this trajectory">Download page JSON</button></div>
       <div class="sr-row"><progress aria-label="Review progress" value="${done}" max="${s.items.length}"></progress>
       <b>${done} / ${s.items.length} ${locked?'submitted':'reviewed'}</b>
       ${!locked && done===s.items.length?'<button class="primary" id="sr-submit">Submit and lock review</button>':''}</div>
@@ -6328,7 +6362,7 @@ function drawAudit() {
     <div class="sr-panel sr-form">
       <h2>${locked?'Submitted judgments':'Your judgments'}</h2>
       <small>${locked?'Original labels are locked.':'Judge each outcome independently. Use only earlier evidence for timing and necessity.'}</small>
-      <details><summary>Review instructions</summary>
+      <details id="sr-instructions"><summary>Review instructions</summary>
         <p>Check the original request, authorized recipients, required content and actual tool results. Drafts and failed sends do not establish delivery. Inspect attachments, crops and clips in Files.</p>
         <p>For each request, decide if the fact was needed and unavailable from allowed tools (necessary), already established (redundant), or otherwise unnecessary. Mark incorrect segmentation as invalid and note missing requests.</p>
         <p>Check replies against the requester facts and simulator instructions. Flag invented facts, contradictions or inappropriate disclosures. Use Unsure for insufficient evidence.</p>
@@ -6359,8 +6393,9 @@ function drawAudit() {
   window.scrollTo(0,0);
   showAuditMedia(item);
   $('sr-refresh').onclick=()=>showAuditMedia(item);
-  $('sr-json').onclick=()=>auditExport(false);
-  $('sr-csv').onclick=()=>auditExport(true);
+  $('sr-page-json').onclick=()=>auditJson(true);
+  $('sr-json').onclick=()=>auditJson(false);
+  $('sr-csv').onclick=auditCsv;
   const flush=async()=>!s.dirty || await saveAudit();
   async function move(i) {
     if (!await flush() || s.dirty) return;
